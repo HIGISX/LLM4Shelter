@@ -95,22 +95,37 @@ def check(conditions, refs, city):
 def validate(text, parsed, current, public, refs, city):
     if not isinstance(parsed, dict) or parsed.get("action") not in ("execute", "clarify", "conflict"):
         return {"action": "clarify", "errors": ["PARSE_FAILURE"]}
-    errors = check(parsed.get("conditions"), refs, city)
-    if "SCHEMA_INVALID" not in errors:
-        interpreted = rule.parse_rule(text, canonical(current), public)
-        conditions = canonical(interpreted["conditions"])
-        errors.extend("SEMANTIC_MISMATCH_" + field for field in FIELDS
-                      if parsed["conditions"][field] != conditions[field])
-        if interpreted["action"] == "conflict":
-            errors.append("EXPLICIT_CONFLICT")
+    try:
+        conditions = canonical(parsed.get("conditions"))
+    except (ValueError, TypeError):
+        return {"action": "clarify", "errors": ["SCHEMA_INVALID"]}
+    interpreted = rule.parse_rule(text, canonical(current), public)
+    expected = interpreted["conditions"]
+    adjusted = []
+    for field in interpreted.get("bound", []):
+        if conditions[field] != expected[field]:
+            conditions[field] = expected[field]
+            adjusted.append(field)
+    errors = check(conditions, refs, city)
+    errors.extend("SEMANTIC_MISMATCH_" + field for field in FIELDS
+                  if conditions[field] != expected[field])
+    if interpreted["action"] == "conflict":
+        errors.append("EXPLICIT_CONFLICT")
+    elif interpreted["action"] == "clarify" and not errors:
+        errors.append("SEMANTIC_CLARIFICATION_REQUIRED")
     hard = [e for e in errors if not e.startswith(("MISSING_", "SEMANTIC_"))]
     if hard or parsed["action"] == "conflict":
         action = "conflict"
-    elif errors or parsed["action"] == "clarify":
+    elif errors or (parsed["action"] == "clarify" and not interpreted.get("bound")):
         action = "clarify"
     else:
         action = "execute"
-    return {"action": action, "errors": errors}
+        if parsed["action"] == "clarify":
+            adjusted.append("action")
+    decision = {"action": action, "errors": errors, "conditions": conditions}
+    if adjusted:
+        decision["adjusted_fields"] = adjusted
+    return decision
 
 
 def decode_response(raw, city_id):
@@ -148,16 +163,28 @@ def infer(task, model, timeout=180):
         "required": ["conditions", "action"],
         "additionalProperties": False,
     }
-    instruction = ("根据用户通知更新当前避难所规划条件，未提及的字段沿用原值。"
-                   "早高峰、晚高峰、夜间分别对应 Morning、Evening、Night。"
-                   "H0、H1、H2 分别对应 baseline、moderate、strict。"
-                   "缺少时段、风险政策或设施数量时选择 clarify，条件冲突时选择 conflict，"
-                   "其余情况选择 execute。")
+    instruction = (
+        "You are a shelter dispatcher. Return the updated planning state as JSON. "
+        "Start with current. Apply only the changes requested in user. Do not select sites.\n"
+        "Use Morning, Evening or Night and map H0, H1, H2 to baseline, moderate, strict. "
+        "Convert English numbers to integers. 'Open five shelters' sets facility_count to 5. "
+        "Never change facility_count for closures, reopenings or replacement limits.\n"
+        "Keep prior closures, add newly closed sites and remove reopened sites. "
+        "Keep mandatory sites unless explicitly released. A reference site is not automatically mandatory. "
+        "Use site IDs in S00000 format. Preserve the reference plan name unless explicitly changed.\n"
+        "max_replacements counts total changes from the reference plan. Backfill only sets the limit "
+        "to the number of closed reference sites. Add any extra allowance to that number. "
+        "For a retention floor subtract the minimum retained count from the reference size. "
+        "For example, if 2 of 5 reference sites are closed and one extra change is allowed, "
+        "facility_count stays 5, the two sites stay closed and max_replacements is 3.\n"
+        "Use execute when period, policy and count are known. Optional fields may be null or empty. "
+        "Use clarify for missing information and conflict for contradictions."
+    )
     messages = [{"role": "system", "content": instruction},
                 {"role": "user", "content": json.dumps(task, ensure_ascii=False)}]
     body = {"model": model, "messages": messages, "stream": False, "format": schema,
-            "options": {"temperature": 0, "num_ctx": 8192}}
-    if model.startswith("qwen"):
+            "options": {"temperature": 0, "seed": 42, "num_ctx": 4096, "num_predict": 256}}
+    if model.lower().startswith("qwen"):
         body["think"] = False
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=timeout)
     try:

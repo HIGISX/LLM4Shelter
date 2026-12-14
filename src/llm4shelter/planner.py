@@ -81,9 +81,7 @@ def plan(distances, demand, eligible, text="", *, current=None, references=None,
     else:
         parsed = rule.parse_rule(text, fields, public)
     decision = language.validate(text, parsed, fields, public, refs, city)
-    if parsed:
-        decision["conditions"] = parsed["conditions"]
     if decision["action"] == "execute":
         select = language.solve_request if solver == "gurobi" else _enumerate
-        decision.update(select(city, parsed["conditions"], refs))
+        decision.update(select(city, decision["conditions"], refs))
     return decision
