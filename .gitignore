@@ -1,0 +1,9 @@
+/*
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!/src/
+/src/*
+!/src/llm4shelter/
+/src/llm4shelter/*
+!/src/llm4shelter/*.py

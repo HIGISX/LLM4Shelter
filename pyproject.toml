@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm4shelter"
+version = "0.3.0"
+description = "LLM-assisted planning for emergency shelter locations"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26,<3"]
+
+[project.optional-dependencies]
+solve = ["gurobipy>=13,<14", "psutil>=5.9"]
+
+[project.scripts]
+llm4shelter = "llm4shelter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
